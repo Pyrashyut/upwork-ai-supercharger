@@ -1,174 +1,230 @@
 // content/content-script.js
-// Injected on every upwork.com page.
-// Detects search pages and job detail pages, extracts job data,
-// scores each job, and injects score badges into the DOM.
+// v1.1 — multi-strategy tile detection; resilient to UpWork DOM changes.
 // Depends on: utils/profile.js, utils/storage.js, utils/scorer.js
 
 (function () {
   'use strict';
 
-  // ── Selector config — update here if UpWork changes their DOM ─────────────
+  // ── Selector config (update if UpWork changes attributes) ─────────────────
   const SEL = {
-    jobTile:        '[data-test="job-tile"]',
-    jobTitle:       '[data-test="job-title"]',
-    clientInfo:     '[data-test="client-info"]',
-    totalSpent:     '[data-test="total-spent"]',
-    hireRate:       '[data-test="hire-rate"]',
-    rating:         '[data-test="total-feedback"], [data-test="client-rating"]',
-    budget:         '[data-test="budget"], [data-test="job-type-label"]',
-    postedOn:       '[data-test="posted-on"]',
-    description:    '[data-test="job-description-text"]',
-    skillsList:     '[data-test="skills-list"]',
-    skillToken:     '[data-test="token"]',
+    // Tile containers — tried in order; first one that finds elements wins
+    jobTileCandidates: [
+      '[data-test="job-tile"]',
+      '[data-test="JobTile"]',
+      '[data-test="job-tile-list"] > li',
+      '[data-test="job-tile-list"] > div',
+      'article[data-job-uid]',
+      'article',
+    ],
+    // Within a tile
+    jobTitleLink:  'h2 a, h3 a, [data-test="job-title"] a, [class*="job-title"] a',
+    jobTitleText:  'h2, h3, [data-test="job-title"], [class*="JobTitle"], [class*="job-title"]',
+    description:   '[data-test="job-description-text"], [data-test="description"], [class*="Description"], [class*="description"]',
+    skillsList:    '[data-test="skills-list"], [class*="skills"]',
+    skillToken:    '[data-test="token"], [class*="skill"]',
+    budget:        '[data-test="budget"], [data-test="job-type-label"], [class*="Budget"], [class*="budget"], [class*="JobType"]',
+    postedOn:      '[data-test="posted-on"], [class*="posted"], [class*="PostedOn"]',
+    totalSpent:    '[data-test="total-spent"], [class*="TotalSpent"], [class*="total-spent"]',
+    hireRate:      '[data-test="hire-rate"],  [class*="HireRate"],  [class*="hire-rate"]',
+    rating:        '[data-test="total-feedback"], [data-test="client-rating"], [class*="Rating"], [class*="rating"]',
   };
 
-  const SCORED_ATTR = 'data-uwai-scored';
+  // Job URL patterns on UpWork
+  const JOB_HREF_RE   = /\/jobs\/[^?#/]+[~_][a-zA-Z0-9]+/;
+  const APPLY_HREF_RE = /\/freelance-jobs\/apply\//;
 
-  let _settings = null;
+  const SCORED_ATTR  = 'data-uwai-scored';
+  let   _settings    = null;
+
+  // ── Debounced helpers (create once so they actually debounce) ─────────────
+  const _debouncedNav   = debounce(() => setTimeout(processCurrentPage, 700), 500);
+  const _debouncedTiles = debounce(processNewTiles, 400);
 
   // ── Init ──────────────────────────────────────────────────────────────────
 
   async function init() {
-    try {
-      _settings = await StorageHelper.getSettings();
-    } catch (e) {
-      _settings = {};
-    }
+    try { _settings = await StorageHelper.getSettings(); }
+    catch (e) { _settings = {}; }
+
+    log('UpWork AI Supercharger v1.1 active on', window.location.pathname);
     processCurrentPage();
     setupNavigationWatcher();
   }
 
-  // ── Navigation watcher (UpWork is a React SPA) ────────────────────────────
+  // ── SPA navigation watcher ────────────────────────────────────────────────
 
   function setupNavigationWatcher() {
-    // Intercept history.pushState for client-side navigation
     const origPush = history.pushState.bind(history);
-    history.pushState = function (...args) {
-      origPush(...args);
-      debounce(onNavigate, 600)();
-    };
-    window.addEventListener('popstate', debounce(onNavigate, 600));
+    history.pushState = function (...args) { origPush(...args); _debouncedNav(); };
+    window.addEventListener('popstate', _debouncedNav);
 
-    // Watch for new job tiles injected via infinite scroll / React renders
-    const tileObserver = new MutationObserver(debounce(() => {
-      if (isSearchPage()) processNewTiles();
-    }, 350));
-    tileObserver.observe(document.body, { childList: true, subtree: true });
-  }
-
-  function onNavigate() {
-    // Give React time to render before processing
-    setTimeout(processCurrentPage, 600);
+    const obs = new MutationObserver(() => {
+      if (isSearchPage()) _debouncedTiles();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
   }
 
   // ── Page routing ──────────────────────────────────────────────────────────
 
   function processCurrentPage() {
-    const url = window.location.href;
-    if (isSearchPage(url)) {
-      processSearchPage();
-    } else if (isDetailPage(url)) {
-      processDetailPage();
-    }
+    if (isSearchPage()) processSearchPage();
+    else if (isDetailPage()) processDetailPage();
   }
 
-  function isSearchPage(url = window.location.href) {
-    return (
-      url.includes('/jobs/search') ||
-      url.includes('/nx/search/jobs') ||
-      url.includes('/nx/jobs/search')
-    );
+  function isSearchPage(url = location.href) {
+    return url.includes('/jobs/search') ||
+           url.includes('/nx/search/jobs') ||
+           url.includes('/nx/jobs/search');
   }
 
-  function isDetailPage(url = window.location.href) {
-    // Matches /jobs/Title~id/, /nx/jobs/Title~id/, /freelance-jobs/apply/Title~id/
-    return /upwork\.com\/(nx\/)?(jobs|freelance-jobs\/apply)\/[^/]+[~_][a-zA-Z0-9]+/.test(url);
+  function isDetailPage(url = location.href) {
+    return JOB_HREF_RE.test(url) || APPLY_HREF_RE.test(url);
   }
 
   // ── Search page ───────────────────────────────────────────────────────────
 
   function processSearchPage() {
-    document.querySelectorAll(SEL.jobTile).forEach(processJobTile);
+    const tiles = findJobTiles();
+    log(`Found ${tiles.length} job tile(s)`);
+    tiles.forEach(processJobTile);
   }
 
   function processNewTiles() {
-    document.querySelectorAll(`${SEL.jobTile}:not([${SCORED_ATTR}])`).forEach(processJobTile);
+    findJobTiles()
+      .filter(t => !t.hasAttribute(SCORED_ATTR))
+      .forEach(processJobTile);
   }
 
   function processJobTile(tile) {
     if (tile.hasAttribute(SCORED_ATTR)) return;
     tile.setAttribute(SCORED_ATTR, 'true');
+    const data   = extractFromTile(tile);
+    const result = Scorer.score(data, _settings);
+    injectTileBadge(tile, result.total, data);
+  }
 
-    const jobData = extractFromTile(tile);
-    const result  = Scorer.score(jobData, _settings);
-    injectTileBadge(tile, result.total);
+  // ── Multi-strategy tile finder ────────────────────────────────────────────
+
+  function findJobTiles() {
+    const seen = new WeakSet();
+    const tiles = [];
+
+    const add = (el) => {
+      if (!el || seen.has(el)) return;
+      // Must be visible and have some height
+      const rect = el.getBoundingClientRect();
+      if (rect.height < 40) return;
+      seen.add(el);
+      tiles.push(el);
+    };
+
+    // Strategy 1: known data-test / element selectors
+    for (const sel of SEL.jobTileCandidates) {
+      try {
+        const found = document.querySelectorAll(sel);
+        if (found.length > 0) {
+          found.forEach(add);
+          if (tiles.length > 0) {
+            log(`Tiles found via selector: "${sel}"`);
+            return tiles;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Strategy 2: crawl up from every job-page link
+    document.querySelectorAll('a[href]').forEach(link => {
+      const href = link.getAttribute('href') || '';
+      if (!JOB_HREF_RE.test(href) && !APPLY_HREF_RE.test(href)) return;
+      const card = cardContainerOf(link);
+      if (card) add(card);
+    });
+
+    if (tiles.length > 0) log(`Tiles found via link crawl: ${tiles.length}`);
+    return tiles;
+  }
+
+  // Walk up from a job link to find the card container
+  function cardContainerOf(linkEl) {
+    let el = linkEl.parentElement;
+    for (let depth = 0; depth < 10 && el; depth++) {
+      if (
+        el.tagName === 'ARTICLE' ||
+        el.tagName === 'SECTION' ||
+        el.hasAttribute('data-job-uid') ||
+        el.hasAttribute('data-test') ||
+        // Big enough to be a card and has multiple children
+        (el.getBoundingClientRect().height > 80 && el.children.length >= 2)
+      ) {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    // Fallback: 5 levels up
+    el = linkEl;
+    for (let i = 0; i < 5 && el.parentElement; i++) el = el.parentElement;
+    return el;
+  }
+
+  // ── Data extraction — tile ────────────────────────────────────────────────
+
+  function extractFromTile(tile) {
+    const d = emptyJobData();
+
+    // Title — from link text or heading
+    const titleLink = tile.querySelector(SEL.jobTitleLink);
+    d.title = titleLink
+      ? titleLink.textContent.trim()
+      : textFrom(tile, [SEL.jobTitleText]);
+
+    d.description = textFrom(tile, [SEL.description]);
+    d.skills      = extractSkills(tile);
+
+    parseBudget(    textFrom(tile, [SEL.budget]),    d);
+    parseBudget(    fullText(tile),                  d); // fallback: scan all text
+    d.postedMinutesAgo = parsePostedTime(textFrom(tile, [SEL.postedOn]) || fullText(tile));
+    d.clientTotalSpent = parseMoneyValue(textFrom(tile, [SEL.totalSpent]));
+    d.clientHireRate   = parsePct(textFrom(tile,        [SEL.hireRate]));
+    d.clientRating     = parseRating(textFrom(tile,     [SEL.rating]));
+
+    // If we still don't have budget from dedicated element, scan the full tile text
+    if (!d.isHourly && !d.isFixed) {
+      const allText = fullText(tile);
+      parseBudget(allText, d);
+    }
+
+    return d;
+  }
+
+  // ── Data extraction — detail page ─────────────────────────────────────────
+
+  function extractFromDetail() {
+    const d = emptyJobData();
+    d.title       = textFrom(document, ['h1', SEL.jobTitleText]);
+    d.description = textFrom(document, [SEL.description, '[class*="Description"]']);
+    d.skills      = extractSkills(document);
+
+    parseBudget(textFrom(document, [SEL.budget]), d);
+    d.postedMinutesAgo = parsePostedTime(textFrom(document, [SEL.postedOn]));
+    d.clientTotalSpent = parseMoneyValue(textFrom(document, [SEL.totalSpent]));
+    d.clientHireRate   = parsePct(textFrom(document,        [SEL.hireRate]));
+    d.clientRating     = parseRating(textFrom(document,     [SEL.rating]));
+    return d;
   }
 
   // ── Detail page ───────────────────────────────────────────────────────────
 
   function processDetailPage() {
-    // Remove stale badge from previous navigation
     document.querySelector('.uwai-detail-banner')?.remove();
-
-    const jobData = extractFromDetail();
-    if (!jobData.title && !jobData.description) {
-      // Content not ready yet — wait for DOM settle
-      setTimeout(processDetailPage, 800);
+    const d = extractFromDetail();
+    if (!d.title && !d.description) {
+      setTimeout(processDetailPage, 900);
       return;
     }
-    const result = Scorer.score(jobData, _settings);
-    injectDetailBanner(result);
+    injectDetailBanner(Scorer.score(d, _settings));
   }
 
-  // ── DOM extraction — search tile ─────────────────────────────────────────
-
-  function extractFromTile(tile) {
-    const data = emptyJobData();
-
-    data.title       = textFrom(tile, [SEL.jobTitle, 'h2 a', 'h2', 'h3 a']);
-    data.description = textFrom(tile, [SEL.description, '[class*="description"]']);
-    data.skills      = extractSkills(tile);
-
-    const budgetText  = textFrom(tile, [SEL.budget, '[class*="budget"]', '[class*="rate"]']);
-    const postedText  = textFrom(tile, [SEL.postedOn, '[class*="posted"]', 'small']);
-    const spentText   = textFrom(tile, [SEL.totalSpent, '[class*="spent"]']);
-    const hireText    = textFrom(tile, [SEL.hireRate,   '[class*="hire-rate"]']);
-    const ratingText  = textFrom(tile, [SEL.rating,     '[class*="rating"]', '[class*="feedback"]']);
-
-    parseBudget(budgetText, data);
-    data.postedMinutesAgo   = parsePostedTime(postedText);
-    data.clientTotalSpent   = parseMoneyValue(spentText);
-    data.clientHireRate     = parsePct(hireText);
-    data.clientRating       = parseRating(ratingText);
-
-    return data;
-  }
-
-  // ── DOM extraction — detail page ──────────────────────────────────────────
-
-  function extractFromDetail() {
-    const data = emptyJobData();
-
-    data.title       = textFrom(document, ['h1', SEL.jobTitle, '[data-test="job-title"]']);
-    data.description = textFrom(document, [SEL.description, '[data-test="description"]', '[class*="description"]']);
-    data.skills      = extractSkills(document);
-
-    const budgetText  = textFrom(document, [SEL.budget, '[data-test="job-type"]', '[class*="budget"]']);
-    const postedText  = textFrom(document, [SEL.postedOn, '[class*="posted"]']);
-    const spentText   = textFrom(document, [SEL.totalSpent, '[class*="spent"]']);
-    const hireText    = textFrom(document, [SEL.hireRate,   '[class*="hire-rate"]']);
-    const ratingText  = textFrom(document, [SEL.rating,     '[class*="rating"]', '[class*="feedback"]']);
-
-    parseBudget(budgetText, data);
-    data.postedMinutesAgo   = parsePostedTime(postedText);
-    data.clientTotalSpent   = parseMoneyValue(spentText);
-    data.clientHireRate     = parsePct(hireText);
-    data.clientRating       = parseRating(ratingText);
-
-    return data;
-  }
-
-  // ── Helpers: extraction ───────────────────────────────────────────────────
+  // ── Extraction helpers ────────────────────────────────────────────────────
 
   function emptyJobData() {
     return {
@@ -181,62 +237,67 @@
   }
 
   function textFrom(root, selectors) {
-    for (const sel of selectors) {
-      try {
-        const el = root.querySelector(sel);
-        if (el) {
-          const t = el.textContent.trim();
-          if (t) return t;
-        }
-      } catch (_) {}
+    for (const grp of selectors) {
+      for (const sel of grp.split(',').map(s => s.trim())) {
+        try {
+          const el = root.querySelector ? root.querySelector(sel) : null;
+          if (el) {
+            const t = el.textContent.trim();
+            if (t) return t;
+          }
+        } catch (_) {}
+      }
     }
     return '';
   }
 
-  function extractSkills(root) {
-    const list = root.querySelector(SEL.skillsList);
-    if (!list) return [];
-    return Array.from(list.querySelectorAll(SEL.skillToken)).map(t => t.textContent.trim());
+  function fullText(el) {
+    return el.textContent || '';
   }
 
-  function parseBudget(text, data) {
-    if (!text) return;
+  function extractSkills(root) {
+    const list = root.querySelector ? root.querySelector(SEL.skillsList) : null;
+    if (!list) return [];
+    return Array.from(list.querySelectorAll(SEL.skillToken)).map(t => t.textContent.trim()).filter(Boolean);
+  }
+
+  function parseBudget(text, d) {
+    if (!text || (d.isHourly || d.isFixed)) return; // already parsed
     const lower = text.toLowerCase();
 
-    // Hourly range: "$90.00 - $120.00 / hr"
+    // Hourly range: "$5.00 – $7.00 / hr" or "$90 - $120/hr"
     const hrRange = text.match(/\$(\d[\d,]*(?:\.\d+)?)\s*[-–]\s*\$(\d[\d,]*(?:\.\d+)?)\s*\/?\s*hr/i);
     if (hrRange) {
-      data.isHourly     = true;
-      data.hourlyRateMin = parseFloat(hrRange[1].replace(/,/g, ''));
-      data.hourlyRateMax = parseFloat(hrRange[2].replace(/,/g, ''));
+      d.isHourly = true;
+      d.hourlyRateMin = parseFloat(hrRange[1].replace(/,/g, ''));
+      d.hourlyRateMax = parseFloat(hrRange[2].replace(/,/g, ''));
       return;
     }
 
-    // Single hourly rate: "$90 / hr"
-    const hrSingle = text.match(/\$(\d[\d,]*(?:\.\d+)?)\s*\/?\s*hr/i);
-    if (hrSingle || lower.includes('hourly')) {
-      data.isHourly = true;
-      if (hrSingle) {
-        data.hourlyRateMin = data.hourlyRateMax = parseFloat(hrSingle[1].replace(/,/g, ''));
-      }
+    // Single hourly: "$90/hr" or "Hourly: $90"
+    const hrSingle = text.match(/\$(\d[\d,]*(?:\.\d+)?)\s*\/\s*hr/i)
+                  || (lower.includes('hourly') && text.match(/\$(\d[\d,]*(?:\.\d+)?)/));
+    if (hrSingle) {
+      d.isHourly = true;
+      d.hourlyRateMin = d.hourlyRateMax = parseFloat(hrSingle[1].replace(/,/g, ''));
       return;
     }
+    if (lower.includes('hourly')) { d.isHourly = true; return; }
 
-    // Fixed price: "$2,500" or "Fixed: $2,500"
+    // Fixed price
     const fixed = text.match(/\$(\d[\d,]*(?:\.\d+)?)/);
     if (fixed || lower.includes('fixed')) {
-      data.isFixed = true;
-      if (fixed) data.fixedPrice = parseFloat(fixed[1].replace(/,/g, ''));
+      d.isFixed = true;
+      if (fixed) d.fixedPrice = parseFloat(fixed[1].replace(/,/g, ''));
     }
   }
 
   function parseMoneyValue(text) {
     if (!text) return null;
-    const k = text.match(/\$?(\d+(?:\.\d+)?)\s*[Kk]/);
+    const k = text.match(/\$?(\d+(?:\.\d+)?)\s*[Kk]\+?/);
     if (k) return parseFloat(k[1]) * 1000;
     const m = text.match(/\$?([\d,]+(?:\.\d+)?)/);
-    if (m) return parseFloat(m[1].replace(/,/g, ''));
-    return null;
+    return m ? parseFloat(m[1].replace(/,/g, '')) : null;
   }
 
   function parsePct(text) {
@@ -247,25 +308,25 @@
 
   function parseRating(text) {
     if (!text) return null;
-    const m = text.match(/(\d(?:\.\d+)?)/);
+    const m = text.match(/\b([1-5](?:\.\d)?)\b/);
     return m ? parseFloat(m[1]) : null;
   }
 
   function parsePostedTime(text) {
     if (!text) return null;
     const t = text.toLowerCase();
-    const num = (pattern) => { const m = t.match(pattern); return m ? parseInt(m[1]) : null; };
-
-    if (t.includes('minute') || t.includes(' min')) return (num(/(\d+)\s*min/) || 30);
-    if (t.includes('hour'))  return (num(/(\d+)\s*hour/) || 1) * 60;
-    if (t.includes('yesterday')) return 1440;
-    if (t.includes('day'))   return (num(/(\d+)\s*day/)  || 1) * 1440;
-    if (t.includes('week'))  return (num(/(\d+)\s*week/) || 1) * 10080;
-    if (t.includes('month')) return (num(/(\d+)\s*month/)|| 1) * 43200;
+    const n = (re) => { const m = t.match(re); return m ? parseInt(m[1]) : null; };
+    // "Posted X minutes/hours/days ago"
+    if (t.includes('minute') || t.includes(' min')) return n(/(\d+)\s*min/) || 30;
+    if (t.includes('hour'))     return (n(/(\d+)\s*hour/) || 1) * 60;
+    if (t.includes('yesterday'))return 1440;
+    if (t.includes('day'))      return (n(/(\d+)\s*day/)  || 1) * 1440;
+    if (t.includes('week'))     return (n(/(\d+)\s*week/) || 1) * 10080;
+    if (t.includes('month'))    return (n(/(\d+)\s*month/)|| 1) * 43200;
     return null;
   }
 
-  // ── Badge injection — search tile ────────────────────────────────────────
+  // ── Badge injection — tile ────────────────────────────────────────────────
 
   function injectTileBadge(tile, score) {
     const { category, label } = Scorer.getBadgeInfo(score);
@@ -274,15 +335,14 @@
     badge.textContent = label;
     badge.title       = `UpWork AI Score: ${score}/100`;
 
-    // Try to append next to the job title; fall back to prepending into tile
-    const titleEl = tile.querySelector(SEL.jobTitle) || tile.querySelector('h2, h3');
-    if (titleEl) {
-      titleEl.style.display = 'flex';
-      titleEl.style.alignItems = 'center';
-      titleEl.style.flexWrap = 'wrap';
-      titleEl.style.gap = '6px';
-      titleEl.appendChild(badge);
+    // Find the job title heading inside the tile
+    const heading = tile.querySelector('h2, h3, [data-test="job-title"]');
+    if (heading) {
+      // Inject inline, right after the heading text / link
+      heading.style.cssText += 'display:flex;align-items:center;flex-wrap:wrap;gap:6px;';
+      heading.appendChild(badge);
     } else {
+      // Fallback: top of the card
       tile.insertBefore(badge, tile.firstChild);
     }
   }
@@ -309,31 +369,27 @@
         <button class="uwai-draft-btn" id="uwai-draft-btn">Draft Proposal ✦ <em>Phase 2</em></button>
       </div>
     `;
-
     banner.querySelector('#uwai-draft-btn').addEventListener('click', () => {
       alert('Proposal drafting arrives in Phase 2. Stay tuned! 🚀');
     });
 
-    // Insert after the page's H1
     const h1 = document.querySelector('h1');
-    if (h1 && h1.parentNode) {
-      h1.parentNode.insertBefore(banner, h1.nextSibling);
-    } else {
-      document.body.insertBefore(banner, document.body.firstChild);
-    }
+    if (h1?.parentNode) h1.parentNode.insertBefore(banner, h1.nextSibling);
+    else document.body.insertBefore(banner, document.body.firstChild);
   }
 
-  // ── Utility ───────────────────────────────────────────────────────────────
+  // ── Utils ─────────────────────────────────────────────────────────────────
 
   function debounce(fn, delay) {
-    let timer;
-    return function (...args) {
-      clearTimeout(timer);
-      timer = setTimeout(() => fn.apply(this, args), delay);
-    };
+    let t;
+    return function (...a) { clearTimeout(t); t = setTimeout(() => fn.apply(this, a), delay); };
+  }
+
+  function log(...args) {
+    console.log('[UpWork AI]', ...args);
   }
 
   // ── Boot ──────────────────────────────────────────────────────────────────
-  init().catch(console.error);
+  init().catch(e => console.error('[UpWork AI] init error:', e));
 
 })();
