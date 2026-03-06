@@ -1,0 +1,21 @@
+/* sidebar/sidebar.css — Phase 2 stub */
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  margin: 0;
+  background: #fff;
+  color: #1f2937;
+}
+
+.placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  gap: 10px;
+  color: #9ca3af;
+}
+
+.placeholder-icon { font-size: 32px; }
+.placeholder h2   { font-size: 16px; color: #374151; margin: 0; }
+.placeholder p    { font-size: 13px; margin: 0; }

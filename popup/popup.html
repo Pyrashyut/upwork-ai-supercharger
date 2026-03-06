@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UpWork AI Supercharger</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+
+    <header class="header">
+      <span class="header-icon">🧙‍♂️</span>
+      <div>
+        <h1 class="header-title">UpWork AI Supercharger</h1>
+        <p class="header-sub">Phase 1 — Job Scorer active</p>
+      </div>
+    </header>
+
+    <!-- API Key -->
+    <section class="section">
+      <h2 class="section-title">Anthropic API Key</h2>
+      <div class="field">
+        <input type="password" id="apiKey" placeholder="sk-ant-api03-…" autocomplete="off" spellcheck="false">
+        <p class="hint">Stored locally in Chrome. Only sent to api.anthropic.com (Phase 2).</p>
+      </div>
+    </section>
+
+    <!-- Scoring Thresholds -->
+    <section class="section">
+      <h2 class="section-title">Scoring Thresholds</h2>
+      <div class="row-2">
+        <div class="field">
+          <label for="minHourlyRate">Min Hourly ($/hr)</label>
+          <input type="number" id="minHourlyRate" min="0" step="5" value="90">
+        </div>
+        <div class="field">
+          <label for="minFixedPrice">Min Fixed ($)</label>
+          <input type="number" id="minFixedPrice" min="0" step="50" value="750">
+        </div>
+      </div>
+    </section>
+
+    <!-- Alert Threshold -->
+    <section class="section">
+      <h2 class="section-title">Alert Threshold</h2>
+      <div class="field">
+        <label for="alertThreshold">Notify when score ≥</label>
+        <input type="number" id="alertThreshold" min="0" max="100" step="5" value="75">
+        <p class="hint">Desktop notification fires when a monitored job hits this score (Phase 3).</p>
+      </div>
+    </section>
+
+    <!-- Proposal Tone -->
+    <section class="section">
+      <h2 class="section-title">Proposal Tone</h2>
+      <div class="field">
+        <select id="proposalTone">
+          <option value="senior">Senior / Strategic</option>
+          <option value="consultative">Consultative</option>
+          <option value="technical">Technical / Deep-Dive</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Keywords -->
+    <section class="section">
+      <h2 class="section-title">Strategic Fit Keywords</h2>
+      <div class="field">
+        <textarea id="customKeywords" rows="4" placeholder="GTM, RevOps, Clay, n8n…"></textarea>
+        <p class="hint">Comma-separated. Jobs containing these terms score higher on Strategic Fit.</p>
+      </div>
+    </section>
+
+    <!-- RSS Feeds -->
+    <section class="section">
+      <h2 class="section-title">RSS Feed Monitor <span class="phase-tag">Phase 3</span></h2>
+      <p class="hint" style="margin-bottom:8px">Add UpWork saved-search RSS URLs for background monitoring.</p>
+      <div id="rssFeedList"></div>
+      <button class="btn btn--ghost btn--sm" id="addRssFeed">+ Add Feed URL</button>
+    </section>
+
+    <!-- Actions -->
+    <div class="actions">
+      <button class="btn btn--primary" id="saveBtn">Save Settings</button>
+      <span id="saveStatus" class="save-status"></span>
+    </div>
+
+  </div>
+
+  <script src="../utils/profile.js"></script>
+  <script src="../utils/storage.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
