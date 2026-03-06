@@ -74,7 +74,8 @@
   function isSearchPage(url = location.href) {
     return url.includes('/jobs/search') ||
            url.includes('/nx/search/jobs') ||
-           url.includes('/nx/jobs/search');
+           url.includes('/nx/jobs/search') ||
+           url.includes('/nx/find-work');   // Best Matches, Most Recent, etc.
   }
 
   function isDetailPage(url = location.href) {
